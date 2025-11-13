@@ -1,5 +1,6 @@
 """MAMBA2 configuration"""
 
+import torch
 from transformers.configuration_utils import PretrainedConfig
 
 
@@ -105,7 +106,7 @@ class Mamba2Config(PretrainedConfig):
             tie_embedding_weights=True,
             output_last_ssm_states=False,
             use_cache=True,
-            use_triton_kernels=True,
+            use_triton_kernels: bool | None = None,
             **kwargs,
     ):
         self.vocab_size = vocab_size
@@ -137,6 +138,6 @@ class Mamba2Config(PretrainedConfig):
         self.tie_embedding_weights = tie_embedding_weights
         self.output_last_ssm_states = output_last_ssm_states
         self.use_cache = use_cache
-        self.use_triton_kernels = use_triton_kernels
+        self.use_triton_kernels = bool(torch.cuda.is_available()) if use_triton_kernels is None else use_triton_kernels
 
         super().__init__(bos_token_id=bos_token_id, eos_token_id=eos_token_id, pad_token_id=pad_token_id, **kwargs)

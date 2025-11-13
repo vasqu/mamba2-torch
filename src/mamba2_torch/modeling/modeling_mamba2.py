@@ -16,6 +16,7 @@ from transformers.utils import (
     ModelOutput,
     logging,
 )
+import os
 from transformers.utils.import_utils import is_causal_conv1d_available
 
 from ..ops.selective_state_update import selective_state_update
@@ -24,6 +25,39 @@ from .configuration_mamba2 import Mamba2Config
 
 
 logger = logging.get_logger(__name__)
+
+
+# Controls how we log when the Triton fast path isn't used.
+# Values: "auto" (default), "off"/"none"/"0", "info", "warn", "debug"
+_SLOWPATH_LOG_MODE = os.getenv("MAMBA2_SLOWPATH_LOG", "auto").lower()
+
+def _log_slowpath(device_type: str, reason: str):
+    """
+    device_type: "cuda" | "mps" | "cpu" | ...
+    reason: short explanation shown at debug/info level
+    """
+    if _SLOWPATH_LOG_MODE in ("0", "off", "false", "none"):
+        return
+    msg_cuda = "Triton fast path disabled on CUDA; using PyTorch path."
+    msg_other = f"Using PyTorch reference kernels on {device_type.upper()}."
+    if _SLOWPATH_LOG_MODE == "debug":
+        msg_cuda += f" Reason: {reason}."
+        msg_other += f" Reason: {reason}."
+    # Choose default severity: warn on CUDA, info elsewhere
+    if _SLOWPATH_LOG_MODE == "warn":
+        (logger.warning_once if hasattr(logger, "warning_once") else logger.warning)(
+            msg_cuda if device_type == "cuda" else msg_other
+        )
+    elif _SLOWPATH_LOG_MODE == "info" or (_SLOWPATH_LOG_MODE == "auto" and device_type != "cuda"):
+        logger.info(msg_other if device_type != "cuda" else msg_cuda)
+    elif _SLOWPATH_LOG_MODE == "debug":
+        logger.debug(msg_other if device_type != "cuda" else msg_cuda)
+    else:
+        # auto: warn on CUDA (unexpected), info elsewhere (expected)
+        if device_type == "cuda":
+            (logger.warning_once if hasattr(logger, "warning_once") else logger.warning)(msg_cuda)
+        else:
+            logger.info(msg_other)
 
 is_fast_path_available = False
 if is_causal_conv1d_available():
@@ -237,9 +271,19 @@ class Mamba2Mixer(nn.Module):
             Assumes that we only have tensors of either size 4 or 3
             """
             assert 2 < len(x.shape) < 5
-
+            if pad_size == 0:
+                return x
+            # Use torch.cat on MPS to avoid the MPS constant-pad warning; keep original F.pad elsewhere.
+            if x.device.type == "mps":
+                if x.dim() == 4:  # (b, l, h, p)
+                    b, l, h, p = x.shape
+                    pad = x.new_zeros((b, pad_size, h, p))
+                    return torch.cat([x, pad], dim=1)
+                else:             # (b, l, d)
+                    b, l, d = x.shape
+                    pad = x.new_zeros((b, pad_size, d))
+                    return torch.cat([x, pad], dim=1)
             pad_shape = (0, 0, 0, 0, 0, pad_size, 0, 0) if len(x.shape) == 4 else (0, 0, 0, pad_size, 0, 0)
-
             return nn.functional.pad(x, pad_shape, mode="constant", value=0)
 
         def segsum(x):
@@ -513,20 +557,28 @@ class Mamba2Mixer(nn.Module):
     def forward(
             self, hidden_states, initial_state=None, return_final_state=False, cache: Optional[Mamba2Cache] = None
     ):
-        use_triton_kernels = "cuda" in self.in_proj.weight.device.type and self.use_triton_kernels
+        dev = self.in_proj.weight.device
+        try:
+            import triton as _t  # will be real on CUDA boxes, dummy on mac
+            _has_triton = _t.__version__ != "0.0.0"
+        except Exception:
+            _has_triton = False
+        use_triton_kernels = (dev.type == "cuda") and _has_triton and self.use_triton_kernels
 
         # AMD might be available later on with https://github.com/state-spaces/mamba/pull/359
         if use_triton_kernels:
             if not is_fast_path_available:
-                logger.warning_once(
-                    "Faster path is not available because `(causal_conv1d_fn, causal_conv1d_update)` is None. "
-                    "Falling back to slower implementation. To install follow https://github.com/Dao-AILab/causal-conv1d"
+                _log_slowpath(
+                    dev.type,
+                    "causal-conv1d extension not found; see https://github.com/Dao-AILab/causal-conv1d",
                 )
         else:
-            logger.warning_once(
-                "Fast path is not available because the GPU is not properly utilized. "
-                "Falling back to naive implementation."
+            reason = (
+                "running on non-CUDA device"
+                if dev.type != "cuda"
+                else ("Triton not installed" if not _has_triton else "fast path disabled by config")
             )
+            _log_slowpath(dev.type, reason)
         return self._forward(hidden_states, use_triton_kernels, initial_state, return_final_state, cache)
 
 
