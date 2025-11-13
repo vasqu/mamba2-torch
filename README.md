@@ -8,6 +8,7 @@
 NOTE: You can use this repo to use `Mamba2` based models with all optimisation paths:
 - Triton kernels and [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d) ("fastest")
 - Triton kernels only (default) 
+- **Apple Silicon (macOS/MPS) Triton is not required.** On non-CUDA devices the library automatically uses the PyTorch reference kernels. CUDA builds still use the Triton fast path when available.
 - Pure PyTorch
 
 NOTE: I'm not affiliated with the original authors of Mamba2 or Hugging Face.
@@ -28,6 +29,17 @@ cd mamba2-torch
 pip install .
 ``` 
 To use the "fastest" path, you need to install the [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d) package separately.
+
+### Apple Silicon / MPS
+No special steps needed. Install PyTorch with MPS support, then install this repo. Triton is optional and not used on MPS by default:
+```python
+import torch
+from mamba2_torch import Mamba2Config, Mamba2ForCausalLM
+d = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+m = Mamba2ForCausalLM(Mamba2Config(vocab_size=1000, num_hidden_layers=2)).to(d)
+m(input_ids=torch.randint(0, 1000, (1, 32), device=d))
+```
+
 
 ## Usage
 ### Basics
