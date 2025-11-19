@@ -4,27 +4,37 @@ import sys, types
 HAS_TRITON = True
 try:
     import triton
-    import triton.language
+    import triton.language as tl
 except Exception:
     HAS_TRITON = False
 
-    triton_mod = types.ModuleType("triton")
-    triton_mod.__version__ = "0.0.0"
+    # Fake top-level triton module
+    triton = types.ModuleType("triton")
+    triton.__version__ = "0.0.0"
 
-    def _identity(fn): return fn
-    def _decorator(*a, **k):
-        def dec(fn): return fn
+    def _identity(fn):
+        return fn
+
+    def _decorator(*args, **kwargs):
+        def dec(fn):
+            return fn
         return dec
 
-    triton_mod.jit = _identity
-    triton_mod.autotune = _decorator
-    triton_mod.heuristics = _decorator
-    triton_mod.Config = type("Config", (), {"__init__": lambda self, *a, **k: None})
+    triton.jit = _identity
+    triton.autotune = _decorator
+    triton.heuristics = _decorator
+    triton.Config = type("Config", (), {"__init__": lambda self, *a, **k: None})
 
-    tl_mod = types.ModuleType("triton.language")
-    def __getattr__(name):
-        return type(name, (), {})
-    tl_mod.__getattr__ = __getattr__
+    # Fake triton.language submodule
+    tl = types.ModuleType("triton.language")
 
-    sys.modules.setdefault("triton", triton_mod)
-    sys.modules.setdefault("triton.language", tl_mod)
+    def _tl_getattr(name: str):
+        return type(name, (), {})()
+
+    tl.__getattr__ = _tl_getattr
+
+    triton.language = tl
+
+    # Register both modules so imports work
+    sys.modules["triton"] = triton
+    sys.modules["triton.language"] = tl
